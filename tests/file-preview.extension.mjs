@@ -32,7 +32,7 @@ try {
   const source = "-- 示例\nCREATE TABLE `demo` (`id` BIGINT NOT NULL AUTO_INCREMENT, `start` DATETIME, `name` VARCHAR(20) DEFAULT '<script>throw new Error(1)</script>');";
   const javaSource = 'public class Demo { private String name = "示例"; }';
   const plainSource = 'CREATE TABLE\n这是一段普通文本';
-  const longSource = `SELECT 1;\n${' '.repeat(100_000)}DROP TABLE demo;`;
+  const longSource = `SELECT 1;\n${' '.repeat(100_000)}DROP TABLE demo;\n${'SELECT 2;\n'.repeat(100)}`;
   await context.route(`${site}/`, (route) => route.fulfill({
     contentType: 'text/html; charset=utf-8',
     body: `
@@ -99,6 +99,13 @@ try {
   assert.equal(await tokenColor(sql, /^BIGINT$/), colors[1]);
   assert.equal(await sql.locator('script').count(), 0);
   assert.equal(await sql.textContent(), source);
+  const desktop = page.viewportSize();
+  assert.ok((await sql.boundingBox()).width > 900, '宽屏应展开长 SQL');
+  assert.ok((await preview.boundingBox()).height - (await sql.boundingBox()).height <= 48);
+  await page.setViewportSize({ width: 360, height: 320 });
+  assert.ok(await sql.evaluate((el) => el.scrollWidth > el.clientWidth));
+  assert.ok(await preview.evaluate((el) => el.scrollWidth === el.clientWidth));
+  await page.setViewportSize(desktop);
   assert.equal(downloads.length, 0);
   assert.equal(page.url(), `${site}/`);
   const saved = page.waitForEvent('download');
@@ -130,7 +137,24 @@ try {
   await tokenColor(longCode, /^SELECT$/);
   assert.equal(await longCode.locator('span').filter({ hasText: /DROP/ }).count(), 0);
   assert.equal(await longCode.textContent(), longSource);
-  await long.getByRole('button', { name: '关闭' }).click();
+  assert.ok((await longCode.boundingBox()).height >= desktop.height * 0.88);
+  assert.ok(await longCode.evaluate((el) => el.scrollHeight > el.clientHeight));
+  assert.ok(await long.evaluate((el) => el.scrollHeight === el.clientHeight));
+  // 模拟宿主页面在捕获阶段接管 Esc，预览关闭后页面快捷键应恢复。
+  await page.evaluate(() => {
+    globalThis.document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      globalThis.document.body.dataset.escaped = 'yes';
+    }, { capture: true, once: true });
+  });
+  await longCode.focus();
+  await page.keyboard.press('Escape');
+  await long.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('body').getAttribute('data-escaped'), null);
+  assert.equal(downloads.length, 1);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('body').getAttribute('data-escaped'), 'yes');
 
   await page.getByRole('link', { name: '查看图片' }).click({ noWaitAfter: true });
   const photo = page.getByRole('dialog', { name: 'photo.png' });

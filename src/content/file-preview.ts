@@ -60,6 +60,7 @@ const showFilePreview = (link: HTMLAnchorElement, url: URL, fileName: string, ki
   const title = document.createElement('h2');
   title.id = 'devpilot-file-name';
   title.textContent = fileName;
+  title.title = fileName;
   dialog.setAttribute('aria-labelledby', title.id);
   header.append(title);
 
@@ -69,9 +70,10 @@ const showFilePreview = (link: HTMLAnchorElement, url: URL, fileName: string, ki
   status.textContent = '正在加载预览…';
   body.append(status);
 
-  const footer = document.createElement('footer');
   const close = document.createElement('button');
-  close.textContent = '关闭';
+  close.textContent = '×';
+  close.title = '关闭';
+  close.setAttribute('aria-label', '关闭');
   close.autofocus = true;
   close.addEventListener('click', () => dialog.close());
   const download = document.createElement('button');
@@ -102,8 +104,8 @@ const showFilePreview = (link: HTMLAnchorElement, url: URL, fileName: string, ki
         downloadStatus.textContent = '无法启动下载，请重试。';
       }).finally(() => { download.disabled = false; });
   });
-  footer.append(downloadStatus, close, download);
-  dialog.append(header, body, footer);
+  header.append(download, close);
+  dialog.append(header, body, downloadStatus);
   shadow.append(dialog);
 
   const controller = new AbortController();
@@ -113,6 +115,13 @@ const showFilePreview = (link: HTMLAnchorElement, url: URL, fileName: string, ki
   }, { once: true });
   document.documentElement.append(host);
   dialog.showModal();
+  // 在网页拦截 Esc 前关闭预览，避免同时触发底层页面的快捷键。
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing || !dialog.open || !event.composedPath().includes(dialog)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    dialog.close();
+  }, { capture: true, signal: controller.signal });
 
   if (kind !== 'text') {
     const media = document.createElement(kind === 'image' ? 'img' : 'video');
