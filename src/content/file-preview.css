@@ -59,19 +59,27 @@ pre {
   background: #f7f7f5;
   font: 13px/1.6 ui-monospace, Consolas, monospace;
   tab-size: 4;
+  white-space: normal;
 }
+/* 各块独立排版，使用行内盒避免复制时额外插入换行。 */
+pre > div, pre code {
+  display: inline-block;
+  min-width: 100%;
+  vertical-align: top;
+}
+pre > div { contain-intrinsic-size: auto none; }
+pre > div:not(:last-child) { content-visibility: auto; }
+pre > div.wrapped { width: 100%; }
+pre code {
+  font: inherit;
+  white-space: pre;
+}
+/* 超长单行也能用纵向滚轮继续阅读，折行不修改原文。 */
+pre code.long-line { width: 100%; white-space: break-spaces; overflow-wrap: anywhere; }
 .syntax-preview {
   color: #d4d4d4;
   background: #1e1e20;
 }
-.syntax-preview :is(.hljs-keyword, .hljs-selector-tag, .hljs-doctag) { color: #ffab83; }
-.syntax-preview :is(.hljs-type, .hljs-built_in, .hljs-name) { color: #7fd9ef; }
-.syntax-preview :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: #a5d68c; }
-.syntax-preview :is(.hljs-comment, .hljs-quote) { color: #a1a6af; }
-.syntax-preview :is(.hljs-number, .hljs-literal) { color: #f5cf82; }
-.syntax-preview :is(.hljs-symbol, .hljs-variable, .hljs-attr, .hljs-attribute) { color: #f0aada; }
-.syntax-preview :is(.hljs-title, .hljs-section, .hljs-selector-class) { color: #a8bbff; }
-.syntax-preview :is(.hljs-meta, .hljs-deletion) { color: #ffa2a2; }
 button {
   flex: none;
   min-width: 28px;

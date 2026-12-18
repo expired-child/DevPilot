@@ -1,4 +1,5 @@
 import { DOWNLOAD_PREVIEW_FILE } from '../shared/constants';
+import { streamPreviewText } from './file-preview-text';
 import styles from './file-preview.css?inline';
 
 const IMAGE_EXTENSIONS = /\.(?:apng|avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
@@ -7,7 +8,6 @@ const PLAIN_TEXT_EXTENSIONS = /\.(?:txt|rst|log|csv|tsv|conf|ps1|gradle|proto)$/
 const SOURCE_EXTENSIONS = /\.(?:sql|jsonc?|xml|ya?ml|toml|ini|properties|diff|patch|md|java|kt|kts|js|mjs|cjs|jsx|ts|tsx|css|scss|less|vue|svelte|py|rb|go|rs|c|h|cpp|hpp|cs|swift|sh|bash|zsh)$/i;
 const WEB_SOURCE_EXTENSIONS = /\.(?:html?|php|aspx?|jsp)$/i;
 const BINARY_EXTENSIONS = /\.(?:exe|msi|msix|msixbundle|appx|appxbundle|apk|aab|ipa|dmg|pkg|deb|rpm|appimage|run|iso|img|vhdx?|vmdk|qcow2?|bin|zip|rar|7z|tar|gz|xz|bz2|zst|cab|jar|crx|scr|com)$/i;
-const MAX_PREVIEW_BYTES = 512 * 1024;
 
 type PreviewKind = 'image' | 'video' | 'text';
 
@@ -24,27 +24,6 @@ const fileNameFromPath = (url: URL): string => {
     return decodeURIComponent(name);
   } catch {
     return name;
-  }
-};
-
-const readPreviewText = async (url: URL, referrerPolicy: ReferrerPolicy | undefined, signal: AbortSignal) => {
-  const response = await fetch(url, { referrerPolicy, signal });
-  if (!response.ok || !response.body) throw new Error('无法读取文件');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let remaining = MAX_PREVIEW_BYTES;
-  // ponytail: 只读取文件开头，长文件继续查看需下载；需要全文浏览时再做分页。
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return { text: text + decoder.decode(), truncated: false };
-      text += decoder.decode(value.subarray(0, remaining), { stream: true });
-      if (value.length > remaining) return { text, truncated: true };
-      remaining -= value.length;
-    }
-  } finally {
-    void reader.cancel().catch(() => {});
   }
 };
 
@@ -148,26 +127,8 @@ const showFilePreview = (link: HTMLAnchorElement, url: URL, fileName: string, ki
     return;
   }
 
-  void readPreviewText(url, referrerPolicy || undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])).then(({ text, truncated }) => {
-    if (controller.signal.aborted) return;
-    if (!text) {
-      status.textContent = '文件为空。';
-      return;
-    }
-    const code = document.createElement('pre');
-    code.tabIndex = 0;
-    code.textContent = text;
-    body.prepend(code);
-    status.hidden = !truncated;
-    status.textContent = truncated ? '已显示文件开头的 512 KB，下载可查看完整内容。' : '';
-    if (!PLAIN_TEXT_EXTENSIONS.test(fileName)) {
-      void import('./file-preview-highlight').then(({ highlightPreview }) => {
-        if (!controller.signal.aborted) highlightPreview(code, fileName, text);
-      }).catch(() => { /* 高亮不可用时保留原文，不影响下载。 */ });
-    }
-  }).catch(() => {
-    if (!controller.signal.aborted) status.textContent = '无法加载预览，你仍可下载文件。';
-  });
+  streamPreviewText(body, status, url, referrerPolicy, controller.signal,
+    PLAIN_TEXT_EXTENSIONS.test(fileName) ? undefined : fileName);
 };
 
 export const registerFilePreview = (): void => {

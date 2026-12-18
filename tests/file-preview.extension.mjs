@@ -14,6 +14,15 @@ try {
   const site = 'https://preview.test';
   // 使用构建后的内容脚本和真实 Chromium 下载事件，仅替换扩展消息环境。
   await context.addInitScript(() => {
+    globalThis.parsedBlocks = new Map();
+    const post = globalThis.Worker.prototype.postMessage;
+    globalThis.Worker.prototype.postMessage = function (...args) {
+      if (args[0]?.fileName === 'dense.json') {
+        const { text } = args[0];
+        globalThis.parsedBlocks.set(text, (globalThis.parsedBlocks.get(text) ?? 0) + 1);
+      }
+      return post.apply(this, args);
+    };
     globalThis.chrome ??= {};
     globalThis.chrome.runtime = {
       getURL: (asset) => `/extension/${asset}`,
@@ -87,10 +96,21 @@ try {
   const sql = preview.locator('pre');
   await sql.waitFor();
   assert.equal(await sql.textContent(), source);
-  const tokenColor = async (code, pattern) => {
-    const token = code.locator('span').filter({ hasText: pattern }).first();
-    await token.waitFor();
-    return token.evaluate((element) => globalThis.getComputedStyle(element).color);
+  const tokenColor = async (code, pattern, selector = 'code') => {
+    const handle = await code.elementHandle();
+    const result = await page.waitForFunction(({ el, pattern, selector }) => {
+      const re = new RegExp(pattern);
+      for (const [name, highlight] of globalThis.CSS.highlights) {
+        if (!name.startsWith('devpilot-')) continue;
+        for (const range of highlight) {
+          const parent = range.startContainer.parentElement;
+          if (!el.contains(parent) || !parent.matches(selector)) continue;
+          const value = range.startContainer.data.slice(range.startOffset, range.endOffset);
+          if (re.test(value)) return globalThis.getComputedStyle(parent, '::highlight(' + name + ')').color;
+        }
+      }
+    }, { el: handle, pattern: pattern.source, selector }, { timeout: 5000 });
+    return result.jsonValue();
   };
   const colors = await Promise.all([/^CREATE TABLE$/, /^DATETIME$/, /^20$/, /^-- 示例$/, /^'<script>/, /^`id`$/]
     .map((pattern) => tokenColor(sql, pattern)));
@@ -131,12 +151,132 @@ try {
   assert.equal(await plain.locator('span').count(), 0);
   await notes.getByRole('button', { name: '关闭' }).click();
 
+  // 大量短数字与标点会让 JSON 几乎每个字符都生成一个高亮节点。
+  const denseSource = '[\n' + Array.from({ length: 24000 }, (_, i) => '  [1,2,3,4,5,6,7,8,9,' + i + '],\n').join('') + '  []\n]';
+  const openText = async (name, body) => {
+    await context.route(`${site}/files/${name}`, (route) => route.fulfill({ body }));
+    await page.evaluate((name) => {
+      const link = globalThis.document.createElement('a');
+      link.href = '/files/' + name;
+      link.textContent = name;
+      globalThis.document.body.append(link);
+    }, name);
+    await page.getByRole('link', { name, exact: true }).click();
+    const pre = page.getByRole('dialog', { name }).locator('pre');
+    await pre.waitFor();
+    return pre;
+  };
+  const scrollToEnd = async (pre, length) => {
+    await pre.evaluate(async (el, length) => {
+      for (let i = 0; i < 500 && el.textContent.length < length; i++) {
+        el.scrollTop = el.scrollHeight;
+        el.scrollLeft = el.scrollWidth;
+        await new Promise(globalThis.requestAnimationFrame);
+      }
+      el.scrollTop = el.scrollHeight;
+      el.scrollLeft = el.scrollWidth;
+    }, length);
+  };
+  // 选中跨屏内容会让浏览器对被跳过的块恢复排版，同时核对选区和浏览器显示的原文。
+  const checkSelection = async (pre, source) => {
+    const value = await pre.evaluate(async el => {
+      const selection = globalThis.getSelection();
+      selection.selectAllChildren(el);
+      await new Promise(globalThis.requestAnimationFrame);
+      await new Promise(globalThis.requestAnimationFrame);
+      const result = { selected: selection.toString(), rendered: el.innerText };
+      selection.removeAllRanges();
+      return result;
+    });
+    assert.ok(value.selected === source, '跨块选区应与原文完全一致');
+    assert.ok(value.rendered === source, '选区排版不能增加或丢失换行');
+  };
+  const singleSource = '[' + '1,2,3,4,'.repeat(9000) + '12345]';
+  const single = await openText('single.json', singleSource);
+  await tokenColor(single, /^1$/);
+  const firstSize = (await single.textContent()).length;
+  const firstCount = await single.locator('code').count();
+  await single.hover();
+  await page.mouse.wheel(0, 5000);
+  await single.locator('code').nth(firstCount).waitFor();
+  assert.ok((await single.textContent()).length > firstSize);
+  await scrollToEnd(single, singleSource.length);
+  await checkSelection(single, singleSource);
+  await tokenColor(single, /^12345$/);
+  await page.keyboard.press('Escape');
+
+  const denseCode = await openText('dense.json', denseSource);
+  await tokenColor(denseCode, /^1$/);
+  const initial = await denseCode.textContent();
+  assert.ok(initial.length < 32768 && denseSource.startsWith(initial), '首屏只读取少量内容');
+  await denseCode.hover();
+  await page.mouse.wheel(0, 5000);
+  await denseCode.locator('code').nth(1).waitFor();
+  assert.ok((await denseCode.textContent()).length > initial.length);
+  // 连续下滑时只追加原文，停下后再对当前位置着色。
+  const scrollResult = await denseCode.evaluate(async (el) => {
+    let added = 0;
+    const observer = new globalThis.MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeName === 'SPAN') added++;
+        }
+      }
+    });
+    const start = el.scrollTop;
+    observer.observe(el, { subtree: true, childList: true });
+    for (let i = 0; i < 40; i++) {
+      el.scrollTop += 500;
+      await new Promise(globalThis.requestAnimationFrame);
+    }
+    observer.disconnect();
+    return { added, top: el.scrollTop - start };
+  });
+  assert.ok(scrollResult.top > 18000, '连续滚动应持续加载后续文本');
+  assert.equal(scrollResult.added, 0, '连续滚动时不应反复创建高亮节点');
+  await tokenColor(denseCode, /^1$/, 'code:not(:first-child), div:not(:first-child) > code');
+  await scrollToEnd(denseCode, denseSource.length);
+  assert.equal(await denseCode.textContent(), denseSource);
+  await checkSelection(denseCode, denseSource);
+  await tokenColor(denseCode, /^1$/, 'div:last-child > code:last-child');
+  assert.equal(await denseCode.locator('span').count(), 0);
+  assert.ok(await denseCode.evaluate(() => [...globalThis.CSS.highlights.values()].reduce((sum, h) => sum + h.size, 0) < 16384));
+  await denseCode.evaluate((el) => { el.scrollTop = 0; });
+  await tokenColor(denseCode, /^1$/, 'div:first-child > code:first-child');
+  // 最近两个视区直接复用着色范围，超过这个范围后仍应命中偏移量缓存。
+  const revisit = async index => {
+    const code = denseCode.locator('code').nth(index);
+    await code.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await tokenColor(denseCode, /^1$/, 'div:nth-child(' + (Math.floor(index / 8) + 1) + ') > code:nth-child(' + (index % 8 + 1) + ')');
+  };
+  const targets = [3, 6, 9, 12];
+  const parseCounts = () => denseCode.evaluate((el, indices) => {
+    const blocks = el.querySelectorAll('code');
+    return indices.map(i => globalThis.parsedBlocks.get(blocks[i].textContent));
+  }, targets);
+  for (const index of targets) await revisit(index);
+  const parsed = await parseCounts();
+  assert.ok(parsed.every(n => n > 0));
+  for (const index of targets) await revisit(index);
+  assert.deepEqual(await parseCounts(), parsed);
+  await page.keyboard.press('Escape');
+
+  await denseCode.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => ![...globalThis.CSS.highlights.keys()].some(name => name.startsWith('devpilot-')), undefined, { timeout: 3000 });
+
+  const logSource = '日志😀\r\n'.repeat(56000) + '文件末尾';
+  const log = await openText('large.log', logSource);
+  await scrollToEnd(log, logSource.length);
+  assert.equal(await log.textContent(), logSource);
+  await page.keyboard.press('Escape');
+
   await page.getByRole('link', { name: '查看大文件' }).click();
   const long = page.getByRole('dialog', { name: 'long.sql' });
   const longCode = long.locator('pre');
   await tokenColor(longCode, /^SELECT$/);
-  assert.equal(await longCode.locator('span').filter({ hasText: /DROP/ }).count(), 0);
+  await scrollToEnd(longCode, longSource.length);
   assert.equal(await longCode.textContent(), longSource);
+  await tokenColor(longCode, /^DROP(?: TABLE)?$/);
   assert.ok((await longCode.boundingBox()).height >= desktop.height * 0.88);
   assert.ok(await longCode.evaluate((el) => el.scrollHeight > el.clientHeight));
   assert.ok(await long.evaluate((el) => el.scrollHeight === el.clientHeight));
