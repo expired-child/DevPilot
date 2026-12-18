@@ -15,6 +15,13 @@ async function* readBlocks(url: URL, referrerPolicy: ReferrerPolicy, signal: Abo
       const { value, done } = await reader.read();
       if (done) {
         pending += decoder.decode();
+        // 超长行的尾段单独折行，后面的普通行恢复原有排版。
+        const end = pending.indexOf('\n') + 1;
+        if (continued && end) {
+          yield { text: pending.slice(0, end), longLine: true };
+          pending = pending.slice(end);
+          continued = false;
+        }
         if (pending) yield { text: pending, longLine: continued };
         return;
       }
@@ -50,6 +57,8 @@ export function streamPreviewText(body: HTMLElement, status: HTMLElement, url: U
   let previousTop = 0;
   let previousTime = performance.now();
   let screens = 3;
+  let line = 1;
+  let atLineStart = true;
   // 分组跳过屏外排版，避免为每个小块单独维护浏览器布局状态。
   let group: HTMLDivElement | undefined;
   let reading = false;
@@ -71,6 +80,13 @@ export function streamPreviewText(body: HTMLElement, status: HTMLElement, url: U
       }
       const block = document.createElement('code');
       if (value.longLine) block.className = 'long-line';
+      // 每块只生成一列行号，续行不重复编号，复制和查找仍使用原文。
+      const numbers: number[] = [];
+      for (let i = 0; i < value.text.length; i++) {
+        if (atLineStart) numbers.push(line++);
+        atLineStart = value.text[i] === '\n';
+      }
+      block.dataset.lines = numbers.join('\n');
       block.textContent = value.text;
       if (!group || group.childElementCount >= 8 || group.classList.contains('wrapped') !== value.longLine) {
         group = document.createElement('div');

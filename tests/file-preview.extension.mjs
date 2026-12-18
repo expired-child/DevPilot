@@ -40,7 +40,7 @@ try {
   }));
   const source = "-- 示例\nCREATE TABLE `demo` (`id` BIGINT NOT NULL AUTO_INCREMENT, `start` DATETIME, `name` VARCHAR(20) DEFAULT '<script>throw new Error(1)</script>');";
   const javaSource = 'public class Demo { private String name = "示例"; }';
-  const plainSource = 'CREATE TABLE\n这是一段普通文本';
+  const plainSource = 'CREATE TABLE\n\n这是一段普通文本';
   const longSource = `SELECT 1;\n${' '.repeat(100_000)}DROP TABLE demo;\n${'SELECT 2;\n'.repeat(100)}`;
   await context.route(`${site}/`, (route) => route.fulfill({
     contentType: 'text/html; charset=utf-8',
@@ -147,6 +147,11 @@ try {
   const notes = page.getByRole('dialog', { name: 'notes.txt' });
   const plain = notes.locator('pre');
   await plain.waitFor();
+  const lineNumbers = pre => pre.evaluate(el => Array.from(el.querySelectorAll('code'),
+    block => block.dataset.lines).filter(Boolean).join('\n'));
+  assert.equal(await lineNumbers(plain), '1\n2\n3');
+  assert.ok(await plain.locator('code').evaluate(el =>
+    globalThis.getComputedStyle(el, '::before').content.includes('1')));
   assert.equal(await plain.textContent(), plainSource);
   assert.equal(await plain.locator('span').count(), 0);
   await notes.getByRole('button', { name: '关闭' }).click();
@@ -201,6 +206,7 @@ try {
   await single.locator('code').nth(firstCount).waitFor();
   assert.ok((await single.textContent()).length > firstSize);
   await scrollToEnd(single, singleSource.length);
+  assert.equal(await lineNumbers(single), '1');
   await checkSelection(single, singleSource);
   await tokenColor(single, /^12345$/);
   await page.keyboard.press('Escape');
@@ -268,6 +274,14 @@ try {
   const log = await openText('large.log', logSource);
   await scrollToEnd(log, logSource.length);
   assert.equal(await log.textContent(), logSource);
+  assert.ok(await lineNumbers(log) === Array.from({ length: 56001 }, (_, i) => i + 1).join('\n'));
+  await page.keyboard.press('Escape');
+
+  const mixedSource = 'x'.repeat(4100) + '\r\n\n末行';
+  const mixed = await openText('mixed.txt', mixedSource);
+  await scrollToEnd(mixed, mixedSource.length);
+  assert.equal(await lineNumbers(mixed), '1\n2\n3');
+  assert.equal(await mixed.textContent(), mixedSource);
   await page.keyboard.press('Escape');
 
   await page.getByRole('link', { name: '查看大文件' }).click();
@@ -276,6 +290,8 @@ try {
   await tokenColor(longCode, /^SELECT$/);
   await scrollToEnd(longCode, longSource.length);
   assert.equal(await longCode.textContent(), longSource);
+  assert.equal(await lineNumbers(longCode), Array.from({ length: 102 }, (_, i) => i + 1).join('\n'));
+  await longCode.locator('code').filter({ hasText: 'DROP TABLE' }).scrollIntoViewIfNeeded();
   await tokenColor(longCode, /^DROP(?: TABLE)?$/);
   assert.ok((await longCode.boundingBox()).height >= desktop.height * 0.88);
   assert.ok(await longCode.evaluate((el) => el.scrollHeight > el.clientHeight));

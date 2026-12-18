@@ -53,7 +53,7 @@ p { margin: 0; padding: 8px 14px; }
 pre {
   box-sizing: border-box;
   margin: 0;
-  padding: 10px 14px;
+  padding: 10px 14px 10px 0;
   overflow: auto;
   overscroll-behavior: contain;
   background: #f7f7f5;
@@ -71,8 +71,34 @@ pre > div { contain-intrinsic-size: auto none; }
 pre > div:not(:last-child) { content-visibility: auto; }
 pre > div.wrapped { width: 100%; }
 pre code {
+  --gutter: 7ch;
+  box-sizing: border-box;
+  padding-left: calc(var(--gutter) + 12px);
   font: inherit;
   white-space: pre;
+}
+/* 负外边距把行号放进左侧留白，横向滚动时固定在预览左边。 */
+pre code::before {
+  content: attr(data-lines);
+  float: left;
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: var(--gutter);
+  margin-left: calc(-1 * var(--gutter) - 12px);
+  padding-right: 1ch;
+  color: #087ca6;
+  background: #eceff1;
+  border-right: 1px solid #ccd4da;
+  text-align: right;
+  white-space: pre;
+  user-select: none;
+  pointer-events: none;
+}
+.syntax-preview code::before {
+  color: #82c7ea;
+  background: #25262a;
+  border-color: #404048;
 }
 /* 超长单行也能用纵向滚轮继续阅读，折行不修改原文。 */
 pre code.long-line { width: 100%; white-space: break-spaces; overflow-wrap: anywhere; }
